@@ -1,0 +1,44 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spotify Tools</title><style>
+*{box-sizing:border-box}body{background:#121212;color:#eee;font:16px system-ui;margin:0}main{max-width:800px;margin:auto;padding:24px}section{background:#202020;padding:20px;border-radius:16px;margin:16px 0}h1{color:#1ed760}label{display:block;margin:12px 0 6px}input,textarea,select{background:#121212;color:white;border:1px solid #666;border-radius:8px;padding:12px;width:100%;font:inherit}input[type=checkbox]{width:auto}button{border:0;border-radius:24px;background:#1ed760;color:#101010;padding:12px 20px;font:600 15px system-ui;margin:6px 4px 6px 0;cursor:pointer}button:disabled{opacity:.45}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#1ed760}small{color:#bbb}
+</style></head><body><main><h1>Spotify Tools</h1><section><h2>Pure Random</h2><button id="random">Generar Pure Random</button></section><section><h2>Music Game</h2><label for="seed">Seed de 15 caracteres</label><input id="seed" maxlength="15" placeholder="8NJNqPuaeMNatAP"><button id="prompt">Preparar prompt para ChatGPT</button><textarea id="prompttext" rows="4" readonly placeholder="Aquí aparecerá el prompt para copiar"></textarea><label for="songs">50 canciones (Canción — Artista, una por línea)</label><textarea id="songs" rows="12" placeholder="Wonderwall — Oasis"></textarea><small id="count">0 canciones</small><label for="words">5 palabras (separadas por comas o líneas)</label><textarea id="words" rows="3"></textarea><label><input type="checkbox" id="family" checked> Excluir canciones marcadas como explícitas</label><label><input type="checkbox" id="validate" checked> Validar caracteres del seed</label><label for="mode">Resolución de coincidencias</label><select id="mode"><option value="hybrid">Híbrido (recomendado)</option><option value="auto">Automático seguro</option><option value="manual">Manual para coincidencias no exactas</option><option value="strict">Estricto</option></select><p>Orden fijo: 10 canciones + 1 palabra, cinco veces.</p><button id="generate">Generar Music Game</button><button id="refresh">Actualizar biblioteca</button></section><section aria-live="polite"><h2>Resultado</h2><div id="pending"></div><pre id="status">Listo.</pre><a id="link" hidden target="_blank" rel="noopener">Abrir playlist en Spotify</a></section></main><script>
+const $=id=>document.getElementById(id);let busy=false;
+async function request(path,body){const res=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data}
+async function run(fn){if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);$('status').textContent='Procesando…';$('link').hidden=true;try{const data=await fn();$('status').textContent=JSON.stringify(data,null,2);if(data.pending)renderPending(data);else if(data.status==='success')$('pending').replaceChildren();if(data.playlist_url){$('link').href=data.playlist_url;$('link').hidden=false}}catch(e){$('status').textContent=e.message}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+function renderPending(data){
+ const root=$('pending');root.replaceChildren();
+ const heading=document.createElement('h3');heading.textContent='Resolver canciones pendientes';root.append(heading);
+ const selects={};
+ for(const item of data.pending){
+  const label=document.createElement('label');label.textContent=(item.index+1)+'. '+item.requested;root.append(label);
+  const select=document.createElement('select');select.style.width='100%';selects[item.index]=select;
+  const empty=new Option('Selecciona una canción','');select.add(empty);
+  for(const c of item.candidates){select.add(new Option((c.recommended?'★ ':'')+c.title+' — '+c.artist,c.uri));}
+  if(!item.candidates.length){empty.text='Sin candidatos: corrige la lista y genera de nuevo';}
+  root.append(select);
+ }
+ const auto=document.createElement('button');auto.textContent='Elegir recomendadas al azar';auto.onclick=()=>{for(const item of data.pending){const choices=item.candidates.filter(c=>c.recommended);if(choices.length)selects[item.index].value=choices[Math.floor(Math.random()*choices.length)].uri;}};root.append(auto);
+ const confirm=document.createElement('button');confirm.textContent='Confirmar y generar playlist';confirm.onclick=()=>{const selections=Object.fromEntries(Object.entries(selects).map(([k,v])=>[k,v.value]));if(Object.values(selections).some(v=>!v)){$('status').textContent='Selecciona todas las canciones pendientes.';return;}run(()=>request('/api/v1/music-game/resolve',{session_id:data.session_id,selections}));};root.append(confirm);
+}
+$('songs').oninput=()=>{$('count').textContent=$('songs').value.split('\n').filter(x=>x.trim()).length+' canciones'};
+$('random').onclick = () => run(async () => {
+    const res = await fetch('/api/v1/playlists/random', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'x-pure-random-request': '1'
+        },
+        body: JSON.stringify({})
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+        throw Error(data.detail || 'Error al generar Pure Random');
+    }
+
+    return data;
+});
+$('refresh').onclick=()=>run(()=>request('/api/v1/music-game/refresh',{}));
+$('generate').onclick=()=>{ $('pending').replaceChildren(); return run(()=>request('/api/v1/playlists/music-game',{seed:$('seed').value.trim(),songs:$('songs').value,words:$('words').value.split(/[,\n]+/).map(w=>w.trim()).filter(Boolean),family:$('family').checked,validate_seed:$('validate').checked,mode:$('mode').value}));};
+$('prompt').onclick=()=>run(async()=>{const seed=$('seed').value.trim();if(!/^[a-z0-9]{15}$/i.test(seed))throw Error('Introduce un seed válido.');const prev=await request('/api/v1/music-game/previous');$('prompttext').value=`Genera 50 canciones populares para un juego familiar con el seed ${seed}. Investiga canciones conocidas de diversos géneros, equilibra español e inglés y admite otros idiomas. Cada título debe compartir al menos 4 caracteres del seed contando multiplicidad, ignorando mayúsculas y acentos, o poder formarse enteramente con él. Prioriza títulos cortos completos y números del seed. Evita contenido explícito, duplicados y canciones anteriores. Busca evidencia de popularidad cuando sea posible, no inventes reproducciones. Devuelve exactamente 50 líneas Canción — Artista sin numeración ni géneros, en orden creativo. En una sección separada devuelve 5 palabras distintas de 3 a 6 letras formables con el seed, mezclando español e inglés.\nCanciones anteriores:\n${prev.songs.join('\n')||'(ninguna)'}`;return {status:'Prompt listo. Selecciona y copia el texto del campo.'}});
+</script></body></html>
